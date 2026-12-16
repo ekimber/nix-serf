@@ -1,18 +1,23 @@
-package main
+package server
 
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"nix-serf/internal/signing"
+	"nix-serf/internal/store"
 )
 
 type fakeStore struct {
 	paths map[string]string
-	infos map[string]PathInfo
+	infos map[string]store.PathInfo
 	nars  map[string][]byte
 	logs  map[string][]byte
 }
@@ -20,15 +25,15 @@ type fakeStore struct {
 func (f *fakeStore) PathFromHashPart(_ context.Context, hashPart string) (string, error) {
 	p, ok := f.paths[hashPart]
 	if !ok {
-		return "", ErrNotFound
+		return "", store.ErrNotFound
 	}
 	return p, nil
 }
 
-func (f *fakeStore) PathInfo(_ context.Context, storePath string) (PathInfo, error) {
+func (f *fakeStore) PathInfo(_ context.Context, storePath string) (store.PathInfo, error) {
 	info, ok := f.infos[storePath]
 	if !ok {
-		return PathInfo{}, ErrNotFound
+		return store.PathInfo{}, store.ErrNotFound
 	}
 	return info, nil
 }
@@ -36,7 +41,7 @@ func (f *fakeStore) PathInfo(_ context.Context, storePath string) (PathInfo, err
 func (f *fakeStore) DumpPath(_ context.Context, storePath string) (io.ReadCloser, error) {
 	data, ok := f.nars[storePath]
 	if !ok {
-		return nil, ErrNotFound
+		return nil, store.ErrNotFound
 	}
 	return io.NopCloser(bytes.NewReader(data)), nil
 }
@@ -51,11 +56,25 @@ const (
 	testNarHash   = "066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1"
 )
 
-func newTestServer(t *testing.T, key *SigningKey) (*httptest.Server, *fakeStore) {
+func newTestKey(t *testing.T) *signing.Key {
+	t.Helper()
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	key, err := signing.ParseSecretKey("test-cache-1:" + base64.StdEncoding.EncodeToString(priv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func newTestServer(t *testing.T, key *signing.Key) (*httptest.Server, *fakeStore) {
 	t.Helper()
 	fs := &fakeStore{
 		paths: map[string]string{testHashPart: testStorePath},
-		infos: map[string]PathInfo{
+		infos: map[string]store.PathInfo{
 			testStorePath: {
 				StorePath: testStorePath,
 				NarHash:   testNarHash,
@@ -74,7 +93,7 @@ func newTestServer(t *testing.T, key *SigningKey) (*httptest.Server, *fakeStore)
 			testStorePath: []byte("build log line\n"),
 		},
 	}
-	srv := NewServer(fs, "/nix/store", 30, key, nil)
+	srv := New(fs, "/nix/store", 30, key, nil)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 	return ts, fs
@@ -94,7 +113,7 @@ func get(t *testing.T, url string) (*http.Response, string) {
 	return resp, string(body)
 }
 
-func TestServerNixCacheInfo(t *testing.T) {
+func TestNixCacheInfo(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	resp, body := get(t, ts.URL+"/nix-cache-info")
 	if resp.StatusCode != 200 {
@@ -109,7 +128,7 @@ func TestServerNixCacheInfo(t *testing.T) {
 	}
 }
 
-func TestServerNarInfo(t *testing.T) {
+func TestNarInfo(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	resp, body := get(t, ts.URL+"/"+testHashPart+".narinfo")
 	if resp.StatusCode != 200 {
@@ -137,8 +156,8 @@ func TestServerNarInfo(t *testing.T) {
 	}
 }
 
-func TestServerNarInfoSigned(t *testing.T) {
-	key, _ := testSigningKey(t)
+func TestNarInfoSigned(t *testing.T) {
+	key := newTestKey(t)
 	ts, _ := newTestServer(t, key)
 	_, body := get(t, ts.URL+"/"+testHashPart+".narinfo")
 	if strings.Contains(body, "cache-1:existing") {
@@ -149,7 +168,7 @@ func TestServerNarInfoSigned(t *testing.T) {
 	}
 }
 
-func TestServerNotFoundAndMethod(t *testing.T) {
+func TestNotFoundAndMethod(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	for _, tc := range []struct {
 		path string
@@ -180,7 +199,7 @@ func TestServerNotFoundAndMethod(t *testing.T) {
 	}
 }
 
-func TestServerNarContentLengthAndHead(t *testing.T) {
+func TestNarContentLengthAndHead(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 	resp, body := get(t, ts.URL+"/nar/"+testHashPart+"-"+testNarHash+".nar")
 	if resp.StatusCode != 200 || body != "hello nar!!" {

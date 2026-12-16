@@ -14,6 +14,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"nix-serf/internal/accesslog"
+	"nix-serf/internal/server"
+	"nix-serf/internal/signing"
+	"nix-serf/internal/store"
 )
 
 var version = "0.1.0"
@@ -84,9 +89,9 @@ func run() int {
 		listen = net.JoinHostPort(host, strconv.Itoa(port))
 	}
 
-	var signingKey *SigningKey
+	var signingKey *signing.Key
 	if keyFile, ok := os.LookupEnv("NIX_SECRET_KEY_FILE"); ok {
-		key, err := LoadSigningKey(keyFile)
+		key, err := signing.LoadKey(keyFile)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "nix-serve: cannot load NIX_SECRET_KEY_FILE %q: %v\n", keyFile, err)
 			return 1
@@ -106,12 +111,12 @@ func run() int {
 	}
 
 	logger := log.New(os.Stderr, "", log.LstdFlags)
-	store := NewCLIStore(storeDir, nixBin)
-	server := NewServer(store, storeDir, priority, signingKey, logger)
+	st := store.NewCLIStore(storeDir, nixBin)
+	srv := server.New(st, storeDir, priority, signingKey, logger)
 
-	var handler http.Handler = server
+	var handler http.Handler = srv
 	if accessLog != "" {
-		handler = withAccessLog(handler, &accessLogger{w: accessWriter})
+		handler = accesslog.New(accessWriter).Wrap(handler)
 	}
 
 	httpServer := &http.Server{

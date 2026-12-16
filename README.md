@@ -22,10 +22,31 @@ work the same way as they do with Nix itself.
 ## Build
 
 ```sh
-go build -o nix-serve .
+go build -o nix-serve ./cmd/nix-serve
 # or, for a fully static binary without cgo:
-CGO_ENABLED=0 go build -o nix-serve .
+CGO_ENABLED=0 go build -o nix-serve ./cmd/nix-serve
 ```
+
+Or with Nix:
+
+```sh
+nix build
+nix run . -- --listen 127.0.0.1:5000
+```
+
+## Project layout
+
+```
+cmd/nix-serve/        command entry point
+internal/accesslog/   HTTP access logging middleware
+internal/narinfo/     .narinfo rendering
+internal/nixhash/     Nix base32/base64 and hash parsing
+internal/server/      binary cache HTTP handlers
+internal/signing/     Nix binary cache key loading and Ed25519 signing
+internal/store/       Nix store interface and nix CLI implementation
+```
+
+Tests live next to the code they test as Go `_test.go` files.
 
 ## Usage
 

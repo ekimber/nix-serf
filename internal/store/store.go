@@ -1,4 +1,4 @@
-package main
+package store
 
 import (
 	"bytes"
@@ -10,13 +10,40 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"nix-serf/internal/nixhash"
 )
 
 // ErrNotFound indicates that a store path does not exist in the store.
 var ErrNotFound = errors.New("store path not found")
+
+// PathInfo is the subset of Nix store path metadata needed to serve a binary
+// cache.
+type PathInfo struct {
+	// StorePath is the full store path, e.g. /nix/store/...-hello.
+	StorePath string
+	// NarHash is the NAR hash in Nix base32, without the "sha256:" prefix.
+	NarHash string
+	NarSize int64
+	// References are full store paths.
+	References []string
+	// Deriver is the full derivation store path, or empty if unknown.
+	Deriver string
+	// Signatures are existing signatures from the store, if any.
+	Signatures []string
+}
+
+// Fingerprint returns the Nix binary cache fingerprint that is signed.
+func (p PathInfo) Fingerprint() string {
+	refs := append([]string(nil), p.References...)
+	sort.Strings(refs)
+	return "1;" + p.StorePath + ";sha256:" + p.NarHash + ";" +
+		strconv.FormatInt(p.NarSize, 10) + ";" + strings.Join(refs, ",")
+}
 
 // Store abstracts the Nix store operations needed by the HTTP server.
 type Store interface {
@@ -96,20 +123,20 @@ func (s *CLIStore) PathInfo(ctx context.Context, storePath string) (PathInfo, er
 	if err != nil {
 		return PathInfo{}, fmt.Errorf("querying path info for %q: %w: %s", storePath, err, strings.TrimSpace(string(stderr)))
 	}
+	return parsePathInfoJSON(s.storeDir, storePath, stdout)
+}
 
+func parsePathInfoJSON(storeDir, storePath string, data []byte) (PathInfo, error) {
 	var entries map[string]*rawPathInfo
-	if err := json.Unmarshal(stdout, &entries); err != nil {
+	if err := json.Unmarshal(data, &entries); err != nil {
 		return PathInfo{}, fmt.Errorf("parsing path info for %q: %w", storePath, err)
 	}
 	raw, ok := entries[storePath]
-	if !ok {
-		return PathInfo{}, ErrNotFound
-	}
-	if raw == nil {
+	if !ok || raw == nil {
 		return PathInfo{}, ErrNotFound
 	}
 
-	narHash, err := parseNarHash(raw.NarHash)
+	narHash, err := nixhash.ParseNarHash(raw.NarHash)
 	if err != nil {
 		return PathInfo{}, err
 	}
@@ -117,7 +144,6 @@ func (s *CLIStore) PathInfo(ctx context.Context, storePath string) (PathInfo, er
 		return PathInfo{}, fmt.Errorf("path %q has invalid NAR size %d", storePath, raw.NarSize)
 	}
 
-	storeDir := s.storeDir
 	if storeDir == "" {
 		storeDir = raw.StoreDir
 	}
@@ -144,6 +170,16 @@ func (s *CLIStore) PathInfo(ctx context.Context, storePath string) (PathInfo, er
 		Deriver:    deriver,
 		Signatures: raw.Signatures,
 	}, nil
+}
+
+func normalizeStorePath(storeDir, path string) string {
+	if path == "" {
+		return ""
+	}
+	if strings.HasPrefix(path, "/") {
+		return path
+	}
+	return strings.TrimRight(storeDir, "/") + "/" + path
 }
 
 func (s *CLIStore) startStream(ctx context.Context, args ...string) (io.ReadCloser, error) {

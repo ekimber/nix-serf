@@ -24,7 +24,7 @@
         src = self;
 
         vendorHash = null;
-        subPackages = [ "." ];
+        subPackages = [ "cmd/nix-serve" ];
 
         env.CGO_ENABLED = 0;
 
@@ -37,10 +37,6 @@
         nativeBuildInputs = [ pkgs.makeWrapper ];
 
         postInstall = ''
-          if [ -e "$out/bin/nix-serf" ]; then
-            mv "$out/bin/nix-serf" "$out/bin/nix-serve"
-          fi
-
           wrapProgram "$out/bin/nix-serve" \
             --prefix PATH : "${pkgs.lib.makeBinPath [ pkgs.nix ]}"
         '';

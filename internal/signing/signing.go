@@ -1,4 +1,4 @@
-package main
+package signing
 
 import (
 	"bytes"
@@ -6,19 +6,21 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"nix-serf/internal/nixhash"
 )
 
-// SigningKey is a Nix binary cache signing key.
+// Key is a Nix binary cache signing key.
 //
 // A Nix secret key is stored as "<name>:<base64(ed25519 seed || public key)>".
-type SigningKey struct {
+type Key struct {
 	Name       string
 	PrivateKey ed25519.PrivateKey
 }
 
-// LoadSigningKey reads a Nix secret key file, such as the ones produced by
+// LoadKey reads a Nix secret key file, such as the ones produced by
 // `nix-store --generate-binary-cache-key`.
-func LoadSigningKey(path string) (*SigningKey, error) {
+func LoadKey(path string) (*Key, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -27,13 +29,13 @@ func LoadSigningKey(path string) (*SigningKey, error) {
 }
 
 // ParseSecretKey parses a Nix secret key in "<name>:<base64>" format.
-func ParseSecretKey(s string) (*SigningKey, error) {
+func ParseSecretKey(s string) (*Key, error) {
 	s = strings.TrimSpace(s)
 	name, encoded, ok := strings.Cut(s, ":")
 	if !ok || name == "" || encoded == "" {
 		return nil, fmt.Errorf("invalid secret key: expected name:base64")
 	}
-	raw, err := decodeBase64(encoded)
+	raw, err := nixhash.DecodeBase64(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("invalid secret key encoding: %w", err)
 	}
@@ -44,12 +46,12 @@ func ParseSecretKey(s string) (*SigningKey, error) {
 	if !bytes.Equal(key[ed25519.SeedSize:], raw[ed25519.SeedSize:]) {
 		return nil, fmt.Errorf("invalid secret key: public key does not match seed")
 	}
-	return &SigningKey{Name: name, PrivateKey: key}, nil
+	return &Key{Name: name, PrivateKey: key}, nil
 }
 
 // Sign returns a Nix signature string ("<name>:<base64 signature>") for the
 // given fingerprinted path.
-func (k *SigningKey) Sign(fingerprint string) string {
+func (k *Key) Sign(fingerprint string) string {
 	sig := ed25519.Sign(k.PrivateKey, []byte(fingerprint))
-	return k.Name + ":" + encodeBase64(sig)
+	return k.Name + ":" + nixhash.EncodeBase64(sig)
 }

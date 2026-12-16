@@ -1,4 +1,4 @@
-package main
+package signing
 
 import (
 	"bytes"
@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func testSigningKey(t *testing.T) (*SigningKey, ed25519.PublicKey) {
+func testSigningKey(t *testing.T) (*Key, ed25519.PublicKey) {
 	t.Helper()
 	seed := make([]byte, ed25519.SeedSize)
 	for i := range seed {

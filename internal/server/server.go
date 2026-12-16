@@ -1,4 +1,4 @@
-package main
+package server
 
 import (
 	"errors"
@@ -9,6 +9,10 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"nix-serf/internal/narinfo"
+	"nix-serf/internal/signing"
+	"nix-serf/internal/store"
 )
 
 var (
@@ -20,20 +24,20 @@ var (
 
 // Server implements the Nix binary cache HTTP protocol.
 type Server struct {
-	Store      Store
+	Store      store.Store
 	StoreDir   string
 	Priority   int
-	SigningKey *SigningKey
+	SigningKey *signing.Key
 	Logger     *log.Logger
 }
 
-func NewServer(store Store, storeDir string, priority int, signingKey *SigningKey, logger *log.Logger) *Server {
+func New(st store.Store, storeDir string, priority int, signingKey *signing.Key, logger *log.Logger) *Server {
 	trimmed := strings.TrimRight(storeDir, "/")
 	if trimmed == "" && storeDir != "" {
 		trimmed = "/"
 	}
 	return &Server{
-		Store:      store,
+		Store:      st,
 		StoreDir:   trimmed,
 		Priority:   priority,
 		SigningKey: signingKey,
@@ -83,7 +87,7 @@ func (s *Server) handleNarInfo(w http.ResponseWriter, r *http.Request, hashPart 
 	ctx := r.Context()
 	storePath, err := s.Store.PathFromHashPart(ctx, hashPart)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeFixed(w, r, http.StatusNotFound, "text/plain", []byte("No such path.\n"))
 		} else {
 			s.internalError(w, r, err)
@@ -93,7 +97,7 @@ func (s *Server) handleNarInfo(w http.ResponseWriter, r *http.Request, hashPart 
 
 	info, err := s.Store.PathInfo(ctx, storePath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeFixed(w, r, http.StatusNotFound, "text/plain", []byte("No such path.\n"))
 		} else {
 			s.internalError(w, r, err)
@@ -101,7 +105,7 @@ func (s *Server) handleNarInfo(w http.ResponseWriter, r *http.Request, hashPart 
 		return
 	}
 
-	body := renderNarInfo(hashPart, info, s.SigningKey)
+	body := narinfo.Render(hashPart, info, s.SigningKey)
 	writeFixed(w, r, http.StatusOK, "text/x-nix-narinfo", []byte(body))
 }
 
@@ -109,7 +113,7 @@ func (s *Server) handleNar(w http.ResponseWriter, r *http.Request, hashPart, exp
 	ctx := r.Context()
 	storePath, err := s.Store.PathFromHashPart(ctx, hashPart)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeFixed(w, r, http.StatusNotFound, "text/plain", []byte("No such path.\n"))
 		} else {
 			s.internalError(w, r, err)
@@ -119,7 +123,7 @@ func (s *Server) handleNar(w http.ResponseWriter, r *http.Request, hashPart, exp
 
 	info, err := s.Store.PathInfo(ctx, storePath)
 	if err != nil {
-		if errors.Is(err, ErrNotFound) {
+		if errors.Is(err, store.ErrNotFound) {
 			writeFixed(w, r, http.StatusNotFound, "text/plain", []byte("No such path.\n"))
 		} else {
 			s.internalError(w, r, err)

@@ -1,41 +1,32 @@
-package main
+package narinfo
 
 import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"strings"
 	"testing"
+
+	"nix-serf/internal/signing"
+	"nix-serf/internal/store"
 )
 
-func TestParseNarHash(t *testing.T) {
-	const want = "066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1"
-	raw, err := decodeBase64("wSLESpL20lyPQZFOOVGpvoxGvj4L2QgcMzT6te8kzhg=")
+func testKey(t *testing.T) (*signing.Key, ed25519.PublicKey) {
+	t.Helper()
+	seed := make([]byte, ed25519.SeedSize)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	priv := ed25519.NewKeyFromSeed(seed)
+	pub := priv.Public().(ed25519.PublicKey)
+	key, err := signing.ParseSecretKey("test-cache-1:" + base64.StdEncoding.EncodeToString(priv))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tests := []string{
-		"sha256-wSLESpL20lyPQZFOOVGpvoxGvj4L2QgcMzT6te8kzhg=",
-		"sha256:" + want,
-		"sha256:" + base64.StdEncoding.EncodeToString(raw),
-	}
-	for _, in := range tests {
-		got, err := parseNarHash(in)
-		if err != nil {
-			t.Fatalf("parseNarHash(%q): %v", in, err)
-		}
-		if got != want {
-			t.Fatalf("parseNarHash(%q) = %q, want %q", in, got, want)
-		}
-	}
-	for _, in := range []string{"", "md5-abc", "sha256-abc", "sha256:short"} {
-		if _, err := parseNarHash(in); err == nil {
-			t.Errorf("parseNarHash(%q) succeeded, want error", in)
-		}
-	}
+	return key, pub
 }
 
-func TestRenderNarInfoUnsigned(t *testing.T) {
-	info := PathInfo{
+func TestRenderUnsigned(t *testing.T) {
+	info := store.PathInfo{
 		StorePath: "/nix/store/00000000000000000000000000000000-hello",
 		NarHash:   "066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1",
 		NarSize:   1234,
@@ -46,7 +37,7 @@ func TestRenderNarInfoUnsigned(t *testing.T) {
 		Deriver:    "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-hello.drv",
 		Signatures: []string{"cache-1:abc", "other-1:def"},
 	}
-	got := renderNarInfo("00000000000000000000000000000000", info, nil)
+	got := Render("00000000000000000000000000000000", info, nil)
 	want := strings.Join([]string{
 		"StorePath: /nix/store/00000000000000000000000000000000-hello",
 		"URL: nar/00000000000000000000000000000000-066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1.nar",
@@ -60,25 +51,25 @@ func TestRenderNarInfoUnsigned(t *testing.T) {
 		"",
 	}, "\n")
 	if got != want {
-		t.Fatalf("renderNarInfo() =\n%s\nwant:\n%s", got, want)
+		t.Fatalf("Render() =\n%s\nwant:\n%s", got, want)
 	}
 }
 
-func TestRenderNarInfoMinimal(t *testing.T) {
-	info := PathInfo{
+func TestRenderMinimal(t *testing.T) {
+	info := store.PathInfo{
 		StorePath: "/nix/store/00000000000000000000000000000000-hello",
 		NarHash:   "066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1",
 		NarSize:   1234,
 	}
-	got := renderNarInfo("00000000000000000000000000000000", info, nil)
+	got := Render("00000000000000000000000000000000", info, nil)
 	if strings.Contains(got, "References:") || strings.Contains(got, "Deriver:") || strings.Contains(got, "Sig:") {
 		t.Fatalf("minimal narinfo has unexpected optional fields:\n%s", got)
 	}
 }
 
-func TestFingerprintAndSigning(t *testing.T) {
-	key, pub := testSigningKey(t)
-	info := PathInfo{
+func TestRenderSigned(t *testing.T) {
+	key, pub := testKey(t)
+	info := store.PathInfo{
 		StorePath: "/nix/store/00000000000000000000000000000000-hello",
 		NarHash:   "066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1",
 		NarSize:   1234,
@@ -88,15 +79,8 @@ func TestFingerprintAndSigning(t *testing.T) {
 		},
 		Signatures: []string{"old-1:should-be-replaced"},
 	}
-	wantFP := "1;/nix/store/00000000000000000000000000000000-hello;" +
-		"sha256:066f4kpvbyil6cf0in8b7sz4d35ym58kjkli867mrlpnj95c88n1;1234;" +
-		"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bash," +
-		"/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-glibc"
-	if got := info.Fingerprint(); got != wantFP {
-		t.Fatalf("Fingerprint() = %q, want %q", got, wantFP)
-	}
 
-	out := renderNarInfo("00000000000000000000000000000000", info, key)
+	out := Render("00000000000000000000000000000000", info, key)
 	if strings.Contains(out, "old-1:should-be-replaced") {
 		t.Fatal("signed narinfo kept old signature")
 	}
@@ -117,7 +101,7 @@ func TestFingerprintAndSigning(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ed25519.Verify(pub, []byte(wantFP), raw) {
+	if !ed25519.Verify(pub, []byte(info.Fingerprint()), raw) {
 		t.Fatal("narinfo signature did not verify")
 	}
 }

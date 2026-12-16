@@ -1,4 +1,4 @@
-package main
+package accesslog
 
 import (
 	"fmt"
@@ -8,12 +8,17 @@ import (
 	"time"
 )
 
-type accessLogger struct {
+// Logger writes combined-format HTTP access log entries.
+type Logger struct {
 	mu sync.Mutex
 	w  io.Writer
 }
 
-func (a *accessLogger) log(r *http.Request, status int, bytes int64) {
+func New(w io.Writer) *Logger {
+	return &Logger{w: w}
+}
+
+func (l *Logger) log(r *http.Request, status int, bytes int64) {
 	line := fmt.Sprintf("%s - - [%s] %q %d %d %q %q\n",
 		r.RemoteAddr,
 		time.Now().Format("02/Jan/2006:15:04:05 -0700"),
@@ -23,9 +28,9 @@ func (a *accessLogger) log(r *http.Request, status int, bytes int64) {
 		r.Referer(),
 		r.UserAgent(),
 	)
-	a.mu.Lock()
-	_, _ = io.WriteString(a.w, line)
-	a.mu.Unlock()
+	l.mu.Lock()
+	_, _ = io.WriteString(l.w, line)
+	l.mu.Unlock()
 }
 
 type statusWriter struct {
@@ -70,8 +75,9 @@ func (w *statusWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
-func withAccessLog(next http.Handler, al *accessLogger) http.Handler {
-	if al == nil {
+// Wrap returns a handler that logs each request handled by next.
+func (l *Logger) Wrap(next http.Handler) http.Handler {
+	if l == nil {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +86,6 @@ func withAccessLog(next http.Handler, al *accessLogger) http.Handler {
 		if sw.status == 0 {
 			sw.status = http.StatusOK
 		}
-		al.log(r, sw.status, sw.bytes)
+		l.log(r, sw.status, sw.bytes)
 	})
 }

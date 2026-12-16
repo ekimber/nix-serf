@@ -1,4 +1,4 @@
-package main
+package nixhash
 
 import (
 	"encoding/base64"
@@ -21,19 +21,19 @@ var nix32Reverse = func() [256]int8 {
 	return table
 }()
 
-func nix32EncodedLen(n int) int {
+func Nix32EncodedLen(n int) int {
 	if n == 0 {
 		return 0
 	}
 	return (n*8 + 4) / 5
 }
 
-// encodeNix32 implements the same encoding as Nix's BaseNix32::encode.
-func encodeNix32(data []byte) string {
+// EncodeNix32 implements the same encoding as Nix's BaseNix32::encode.
+func EncodeNix32(data []byte) string {
 	if len(data) == 0 {
 		return ""
 	}
-	n := nix32EncodedLen(len(data))
+	n := Nix32EncodedLen(len(data))
 	out := make([]byte, n)
 	for i := n - 1; i >= 0; i-- {
 		b := i * 5
@@ -48,8 +48,8 @@ func encodeNix32(data []byte) string {
 	return string(out)
 }
 
-// decodeNix32 implements the same decoding as Nix's BaseNix32::decode.
-func decodeNix32(s string) ([]byte, error) {
+// DecodeNix32 implements the same decoding as Nix's BaseNix32::decode.
+func DecodeNix32(s string) ([]byte, error) {
 	if s == "" {
 		return []byte{}, nil
 	}
@@ -77,9 +77,9 @@ func decodeNix32(s string) ([]byte, error) {
 	return res, nil
 }
 
-// decodeBase64 decodes the unpadded/padded base64 used by Nix (which also
+// DecodeBase64 decodes the unpadded/padded base64 used by Nix (which also
 // ignores whitespace and anything from '=' onwards).
-func decodeBase64(s string) ([]byte, error) {
+func DecodeBase64(s string) ([]byte, error) {
 	var b strings.Builder
 	for _, c := range s {
 		switch c {
@@ -103,6 +103,36 @@ done:
 	return out, nil
 }
 
-func encodeBase64(data []byte) string {
+func EncodeBase64(data []byte) string {
 	return base64.StdEncoding.EncodeToString(data)
+}
+
+// ParseNarHash converts a Nix JSON path-info hash (SRI, "sha256:<base32>",
+// etc.) into the legacy base32 form used in narinfo files.
+func ParseNarHash(s string) (string, error) {
+	switch {
+	case strings.HasPrefix(s, "sha256-"):
+		raw, err := DecodeBase64(strings.TrimPrefix(s, "sha256-"))
+		if err != nil {
+			return "", fmt.Errorf("invalid nar hash %q: %w", s, err)
+		}
+		if len(raw) != 32 {
+			return "", fmt.Errorf("invalid nar hash %q: got %d bytes, want 32", s, len(raw))
+		}
+		return EncodeNix32(raw), nil
+	case strings.HasPrefix(s, "sha256:"):
+		rest := strings.TrimPrefix(s, "sha256:")
+		if len(rest) == Nix32EncodedLen(32) {
+			raw, err := DecodeNix32(rest)
+			if err == nil && len(raw) == 32 {
+				return rest, nil
+			}
+		}
+		if raw, err := DecodeBase64(rest); err == nil && len(raw) == 32 {
+			return EncodeNix32(raw), nil
+		}
+		return "", fmt.Errorf("invalid nar hash %q", s)
+	default:
+		return "", fmt.Errorf("unsupported nar hash format %q", s)
+	}
 }
