@@ -1,0 +1,98 @@
+# nix-serve (Go)
+
+A small Go reimplementation of
+[`nix-serve`](https://github.com/edolstra/nix-serve): it serves a Nix store as
+a binary cache over HTTP, so other Nix installations can use it as a
+substituter.
+
+It implements the same HTTP endpoints and response format:
+
+- `GET /nix-cache-info`
+- `GET /<hash>.narinfo`
+- `GET /nar/<hash>-<nar-hash>.nar` (with NAR hash verification)
+- `GET /nar/<hash>.nar` (legacy URL form)
+- `GET /log/<store-path-base-name>`
+
+Unlike the original Perl/PSGI implementation, it has no dependencies outside
+the Go standard library and the `nix` CLI. Store queries and NAR/log streaming
+are performed by invoking `nix` (`path-info`, `store path-from-hash-part`,
+`store dump-path`, and `log`), so local and remote (e.g. daemon/SSH) stores
+work the same way as they do with Nix itself.
+
+## Build
+
+```sh
+go build -o nix-serve .
+# or, for a fully static binary without cgo:
+CGO_ENABLED=0 go build -o nix-serve .
+```
+
+## Usage
+
+Start a binary cache on port 5000:
+
+```sh
+./nix-serve
+```
+
+The default listen address is `:5000`. Common options:
+
+```
+--listen ADDR       address to listen on (e.g. 127.0.0.1:5000, :5000)
+--host HOST         host to use when --listen is not set
+--port PORT         port to use when --listen is not set (default 5000)
+--priority N        Priority advertised in /nix-cache-info (default 30)
+--access-log FILE   write combined access logs (use /dev/stderr or - for stdout)
+--store-dir DIR     Nix store directory (default $NIX_STORE_DIR or /nix/store)
+--nix-bin PATH      path to the nix executable (default: nix from $PATH)
+--version           print version
+```
+
+Check that it works:
+
+```sh
+nix store ping --store http://localhost:5000
+```
+
+Then use it as a substituter:
+
+```sh
+nix build --substituters http://localhost:5000/ ...
+```
+
+The `NIX_REMOTE` environment variable is passed through to the `nix` CLI, so
+the server can serve a daemon, local, or remote store.
+
+### Signing
+
+Create a key pair:
+
+```sh
+nix-store --generate-binary-cache-key cache.example.org-1 ./secret ./public
+```
+
+Run the server with the secret key:
+
+```sh
+NIX_SECRET_KEY_FILE=./secret ./nix-serve
+```
+
+Signatures are generated as Ed25519 signatures over the standard Nix binary
+cache path fingerprint. If a signing key is configured, narinfo files contain
+a fresh `Sig:` line for that key; otherwise existing store signatures are
+passed through. To verify:
+
+```sh
+nix store verify --store http://localhost:5000 \
+  --trusted-public-keys "$(cat ./public)" \
+  /nix/store/...
+```
+
+## Tests
+
+```sh
+CGO_ENABLED=0 go test ./...
+```
+
+The unit tests cover Nix base32 encoding, key parsing/signing, narinfo
+rendering, and HTTP endpoint behavior using an in-memory fake store.
