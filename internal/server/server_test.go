@@ -5,11 +5,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"nix-serf/internal/signing"
 	"nix-serf/internal/store"
@@ -227,5 +230,120 @@ func TestNarContentLengthAndHead(t *testing.T) {
 	}
 	if headResp.StatusCode != 200 || len(headBody) != 0 || headResp.ContentLength != 11 {
 		t.Fatalf("HEAD NAR = status %d, body %q, length %d", headResp.StatusCode, headBody, headResp.ContentLength)
+	}
+}
+
+type failingStore struct {
+	pathErr error
+}
+
+func (f failingStore) PathFromHashPart(_ context.Context, _ string) (string, error) {
+	return "", f.pathErr
+}
+
+func (failingStore) PathInfo(_ context.Context, _ string) (store.PathInfo, error) {
+	return store.PathInfo{}, store.ErrNotFound
+}
+
+func (failingStore) DumpPath(_ context.Context, _ string) (io.ReadCloser, error) {
+	return nil, store.ErrNotFound
+}
+
+func (failingStore) Log(_ context.Context, _ string) (io.ReadCloser, error) {
+	return nil, store.ErrNotFound
+}
+
+func TestInternalErrorLogsCommandDetails(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	cmdErr := &store.CommandError{
+		Command:  "nix",
+		Args:     []string{"store", "path-from-hash-part", testHashPart},
+		Duration: 15 * time.Millisecond,
+		ExitCode: 2,
+		Stderr:   "boom",
+		Err:      errors.New("exit status 2"),
+	}
+	srv := New(failingStore{pathErr: cmdErr}, "/nix/store", 30, nil, logger)
+	req := httptest.NewRequest(http.MethodGet, "/"+testHashPart+".narinfo?token=secret", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`"msg":"request failed"`,
+		`"command":"nix"`,
+		`"duration":"15ms"`,
+		`"exit_status":2`,
+		`"stderr":"boom"`,
+		`"path":"/` + testHashPart + `.narinfo"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "secret") || strings.Contains(out, "?") {
+		t.Fatalf("query string leaked into error log:\n%s", out)
+	}
+}
+
+type closeErrReader struct {
+	io.Reader
+	err error
+}
+
+func (r *closeErrReader) Close() error { return r.err }
+
+type logCloseErrStore struct{}
+
+func (logCloseErrStore) PathFromHashPart(_ context.Context, _ string) (string, error) {
+	return "", store.ErrNotFound
+}
+
+func (logCloseErrStore) PathInfo(_ context.Context, _ string) (store.PathInfo, error) {
+	return store.PathInfo{}, store.ErrNotFound
+}
+
+func (logCloseErrStore) DumpPath(_ context.Context, _ string) (io.ReadCloser, error) {
+	return nil, store.ErrNotFound
+}
+
+func (logCloseErrStore) Log(_ context.Context, _ string) (io.ReadCloser, error) {
+	return &closeErrReader{
+		Reader: strings.NewReader("log line\n"),
+		err: &store.CommandError{
+			Command:  "nix",
+			Duration: time.Millisecond,
+			ExitCode: 1,
+			Stderr:   "log failed",
+			Err:      errors.New("exit status 1"),
+		},
+	}, nil
+}
+
+func TestLogCloseErrorIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	srv := New(logCloseErrStore{}, "/nix/store", 30, nil, logger)
+	req := httptest.NewRequest(http.MethodGet, "/log/"+testHashPart+"-hello", nil)
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != "log line\n" {
+		t.Fatalf("response = %d %q", rec.Code, rec.Body.String())
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`"msg":"nix log failed"`,
+		`"store_path":"/nix/store/` + testHashPart + `-hello"`,
+		`"exit_status":1`,
+		`"stderr":"log failed"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log output missing %q:\n%s", want, out)
+		}
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -28,10 +28,10 @@ type Server struct {
 	StoreDir   string
 	Priority   int
 	SigningKey *signing.Key
-	Logger     *log.Logger
+	Logger     *slog.Logger
 }
 
-func New(st store.Store, storeDir string, priority int, signingKey *signing.Key, logger *log.Logger) *Server {
+func New(st store.Store, storeDir string, priority int, signingKey *signing.Key, logger *slog.Logger) *Server {
 	trimmed := strings.TrimRight(storeDir, "/")
 	if trimmed == "" && storeDir != "" {
 		trimmed = "/"
@@ -157,10 +157,10 @@ func (s *Server) handleNar(w http.ResponseWriter, r *http.Request, hashPart, exp
 	closeErr := stream.Close()
 
 	if ctx.Err() == nil {
-		if copyErr != nil && s.Logger != nil {
-			s.Logger.Printf("error streaming NAR for %s: %v", storePath, copyErr)
-		} else if closeErr != nil && s.Logger != nil {
-			s.Logger.Printf("nix store dump-path failed for %s: %v", storePath, closeErr)
+		if copyErr != nil {
+			s.logStreamError("error streaming NAR", storePath, copyErr)
+		} else if closeErr != nil {
+			s.logStreamError("nix store dump-path failed", storePath, closeErr)
 		}
 	}
 }
@@ -184,18 +184,53 @@ func (s *Server) handleLog(w http.ResponseWriter, r *http.Request, name string) 
 	w.Header().Set("Content-Type", "text/plain")
 	w.WriteHeader(http.StatusOK)
 	_, copyErr := io.Copy(w, stream)
-	_ = stream.Close()
+	closeErr := stream.Close()
 
-	if copyErr != nil && ctx.Err() == nil && s.Logger != nil {
-		s.Logger.Printf("error streaming log for %s: %v", storePath, copyErr)
+	if ctx.Err() == nil {
+		if copyErr != nil {
+			s.logStreamError("error streaming log", storePath, copyErr)
+		} else if closeErr != nil {
+			s.logStreamError("nix log failed", storePath, closeErr)
+		}
 	}
+}
+
+func (s *Server) logStreamError(msg, storePath string, err error) {
+	if s.Logger == nil {
+		return
+	}
+	attrs := []any{"store_path", storePath}
+	attrs = append(attrs, commandErrorAttrs(err)...)
+	attrs = append(attrs, "error", err)
+	s.Logger.Error(msg, attrs...)
 }
 
 func (s *Server) internalError(w http.ResponseWriter, r *http.Request, err error) {
 	if s.Logger != nil {
-		s.Logger.Printf("%s %s: %v", r.Method, r.URL.RequestURI(), err)
+		attrs := []any{
+			"method", r.Method,
+			"path", r.URL.Path,
+			"remote_addr", r.RemoteAddr,
+		}
+		attrs = append(attrs, commandErrorAttrs(err)...)
+		attrs = append(attrs, "error", err)
+		s.Logger.Error("request failed", attrs...)
 	}
 	writeFixed(w, r, http.StatusInternalServerError, "text/plain", []byte("Internal server error.\n"))
+}
+
+func commandErrorAttrs(err error) []any {
+	var cmdErr *store.CommandError
+	if !errors.As(err, &cmdErr) {
+		return nil
+	}
+	return []any{
+		"command", cmdErr.Command,
+		"args", cmdErr.Args,
+		"duration", cmdErr.Duration.String(),
+		"exit_status", cmdErr.ExitCode,
+		"stderr", cmdErr.Stderr,
+	}
 }
 
 func writeFixed(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) {

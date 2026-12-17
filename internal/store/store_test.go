@@ -1,9 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParsePathInfoJSON(t *testing.T) {
@@ -66,5 +71,90 @@ func TestFingerprint(t *testing.T) {
 		"/nix/store/zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz-glibc"
 	if got := info.Fingerprint(); got != want {
 		t.Fatalf("Fingerprint() = %q, want %q", got, want)
+	}
+}
+
+func TestNixStderrWriterLogsLines(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	w := newNixStderrWriter(logger, []any{"store_path", "/nix/store/abc-demo"})
+	if _, err := w.Write([]byte("warning: one\nwarning: two\npartial")); err != nil {
+		t.Fatal(err)
+	}
+	w.flush()
+
+	out := buf.String()
+	for _, want := range []string{
+		`"store_path":"/nix/store/abc-demo"`,
+		"warning: one",
+		"warning: two",
+		"partial",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log output missing %q:\n%s", want, out)
+		}
+	}
+	if got := strings.Count(out, `"msg":"nix stderr"`); got != 3 {
+		t.Fatalf("got %d nix stderr log records, want 3:\n%s", got, out)
+	}
+}
+
+func TestNixStderrWriterBoundsOutput(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	w := newNixStderrWriter(logger, nil)
+	w.maxTotal = 12
+	w.maxLine = 8
+	if _, err := w.Write([]byte("0123456789abcdef\nhidden-after-limit\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.flush()
+
+	out := buf.String()
+	if strings.Contains(out, "hidden-after-limit") {
+		t.Fatalf("output was not capped:\n%s", out)
+	}
+	if !strings.Contains(out, `"msg":"nix stderr truncated"`) {
+		t.Fatalf("missing truncation warning:\n%s", out)
+	}
+}
+
+func TestCommandError(t *testing.T) {
+	ce := &CommandError{
+		Command:  "nix",
+		Args:     []string{"log", "--", "/nix/store/x"},
+		Duration: 12 * time.Millisecond,
+		ExitCode: 2,
+		Stderr:   "bad",
+		Err:      errors.New("exit status 2"),
+	}
+	msg := ce.Error()
+	for _, want := range []string{"nix", "status 2", "12ms", "bad"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("Error() = %q, missing %q", msg, want)
+		}
+	}
+	if !errors.Is(ce, ce.Err) {
+		t.Fatal("Unwrap did not return the underlying error")
+	}
+}
+
+func TestCommandErrorExitCode(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	cmd := exec.Command("sh", "-c", "echo oops >&2; exit 7")
+	cmd.Stderr = &bytes.Buffer{}
+	started := time.Now()
+	err := cmd.Run()
+	if err == nil {
+		t.Fatal("expected command failure")
+	}
+	ce := commandError("sh", []string{"-c"}, started, []byte("oops\n"), err)
+	if ce.ExitCode != 7 {
+		t.Fatalf("ExitCode = %d, want 7", ce.ExitCode)
+	}
+	if !strings.Contains(ce.Error(), "oops") || !strings.Contains(ce.Error(), "status 7") {
+		t.Fatalf("Error() = %q", ce.Error())
 	}
 }

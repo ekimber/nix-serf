@@ -80,8 +80,24 @@ The default listen address is `:5000`. Common options:
 --access-log FILE   write combined access logs (use /dev/stderr or - for stdout)
 --store-dir DIR     Nix store directory (default $NIX_STORE_DIR or /nix/store)
 --nix-bin PATH      path to the nix executable (default: nix from $PATH)
+--log-level LEVEL   log level: debug, info, warn, error (default info)
+--log-format FORMAT log format: text or json (default text)
 --version           print version
 ```
+
+### Logging
+
+By default, nix-serve logs structured messages to stderr at `info` level,
+including startup configuration (with credentials in `NIX_REMOTE` redacted and
+never the secret key material), one line per completed HTTP request (method,
+path without query string, status, bytes, duration, remote address), Nix
+subprocess failures with duration/exit status/truncated stderr, and
+startup/shutdown lifecycle events. Use `--log-level warn` to suppress request
+and lifecycle info logs, or `--log-format json` for machine-readable output.
+
+`--access-log` additionally writes traditional combined-format access logs.
+New access-log files are created with mode `0600`; on Linux and macOS symlinks
+are rejected (except the standard `/dev/stderr` and `/dev/stdout` paths).
 
 Check that it works:
 

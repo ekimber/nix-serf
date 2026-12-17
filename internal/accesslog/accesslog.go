@@ -3,6 +3,7 @@ package accesslog
 import (
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -88,4 +89,32 @@ func (l *Logger) Wrap(next http.Handler) http.Handler {
 		}
 		l.log(r, sw.status, sw.bytes)
 	})
+}
+
+// RequestLogger returns middleware that logs completed requests at info level
+// with structured fields. Query strings are intentionally omitted from the
+// logged path.
+func RequestLogger(logger *slog.Logger) func(http.Handler) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sw := &statusWriter{ResponseWriter: w}
+			start := time.Now()
+			next.ServeHTTP(sw, r)
+			status := sw.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+			logger.Info("request",
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", status,
+				"bytes", sw.bytes,
+				"duration", time.Since(start).String(),
+				"remote_addr", r.RemoteAddr,
+			)
+		})
+	}
 }
