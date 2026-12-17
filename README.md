@@ -21,17 +21,31 @@ work the same way as they do with Nix itself.
 
 ## Build
 
+This is a pure-Go program, so cgo is not needed. Using the provided
+`Makefile` disables cgo automatically, which means no C compiler is required:
+
 ```sh
-go build -o nix-serve ./cmd/nix-serve
-# or, for a fully static binary without cgo:
-CGO_ENABLED=0 go build -o nix-serve ./cmd/nix-serve
+make build
+make test
 ```
 
-Or with Nix:
+The equivalent direct commands are:
+
+```sh
+CGO_ENABLED=0 go build -o nix-serve ./cmd/nix-serve
+CGO_ENABLED=0 go test ./...
+```
+
+`CGO_ENABLED=0` is needed when no C compiler is installed because otherwise
+Go's `net` package pulls in the cgo DNS resolver. Alternatively,
+`go test -tags netgo ./...` also avoids cgo.
+
+Or with Nix (the flake disables cgo for both the package and the dev shell):
 
 ```sh
 nix build
 nix run . -- --listen 127.0.0.1:5000
+nix develop
 ```
 
 ## Project layout
@@ -113,6 +127,10 @@ nix store verify --store http://localhost:5000 \
 
 ```sh
 CGO_ENABLED=0 go test ./...
+# equivalent, without needing a C compiler:
+go test -tags netgo ./...
+# or inside the Nix dev shell / with make installed:
+nix develop -c make test
 ```
 
 The unit tests cover Nix base32 encoding, key parsing/signing, narinfo

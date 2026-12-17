@@ -71,7 +71,10 @@
 
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.go ];
+          packages = [ pkgs.go pkgs.gnumake ];
+          shellHook = ''
+            export CGO_ENABLED=0
+          '';
         };
       });
     };
